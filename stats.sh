@@ -28,7 +28,7 @@ _cleanup() {
 _get_repos() {
 	awk '/APPS_LIST_START/{p=1; next}/APPS_LIST_END/{p=0} p' \
 		"$WORKDIR"/README.md \
-	| grep -oE "$OWNER/[A-Za-z0-9._-]+" \
+	| grep -oiE "$OWNER/[A-Za-z0-9._-]*appimage[A-Za-z0-9._-]*" \
 	| sed "s|$OWNER/||" \
 	| LC_ALL=C sort -u
 }
