@@ -7,7 +7,10 @@ set -e
 OWNER=pkgforge-dev
 README_URL="https://raw.githubusercontent.com/pkgforge-dev/Anylinux-AppImages/refs/heads/main/README.md"
 STATS_DIR=./.github
+HISTORY_FILE=$STATS_DIR/downloads.history
 WORKDIR=""
+TODAY=""
+TOTAL=0
 
 _echo() {
 	printf '%s\n' "$*"
@@ -73,17 +76,65 @@ _make_diff() {
 	' "$WORKDIR"/stats.prev "$STATS_DIR"/repos.stats | sort -rnk2 > "$STATS_DIR"/repos.stats.diff
 }
 
-_make_badge() {
-	total=$(awk -F': ' '{sum += $2} END {print sum}' "$STATS_DIR"/repos.stats)
-	_echo "Total: $total"
-	cat <<-EOF > "$STATS_DIR"/badge.json
+_update_history() {
+	[ -f "$HISTORY_FILE" ] || : > "$HISTORY_FILE"
+	grep -v "^$TODAY: " "$HISTORY_FILE" > "$WORKDIR"/history.tmp || :
+	printf '%s: %s\n' "$TODAY" "$TOTAL" >> "$WORKDIR"/history.tmp
+	LC_ALL=C sort "$WORKDIR"/history.tmp > "$HISTORY_FILE"
+}
+
+_history_entry() {
+	days=$1
+	since=$(date -u -d "$TODAY - $days days" +%F)
+	awk -F': ' -v d="$since" '$1 <= d { entry=$0 } END { print entry }' \
+		"$HISTORY_FILE"
+}
+
+_daily_average() {
+	entry=$(_history_entry "$1")
+	[ -n "$entry" ] || entry=$(head -n 1 "$HISTORY_FILE")
+	old_date=${entry%%: *}
+	old_total=${entry#*: }
+	elapsed=$(( ($(date -u -d "$TODAY" +%s) - $(date -u -d "$old_date" +%s)) / 86400 ))
+	[ "$elapsed" -gt 0 ] || elapsed=1
+	echo $(( (TOTAL - old_total) / elapsed ))
+}
+
+_downloads_since() {
+	entry=$(_history_entry "$1")
+	[ -n "$entry" ] || entry=$(head -n 1 "$HISTORY_FILE")
+	old_total=${entry#*: }
+	echo $(( TOTAL - old_total ))
+}
+
+_write_badge() {
+	file=$1
+	label=$2
+	message=$3
+	color=$4
+	cat <<-EOF > "$STATS_DIR"/"$file"
 	{
 	  "schemaVersion": 1,
-	  "label": "Downloads",
-	  "message": "$total",
-	  "color": "blue"
+	  "label": "$label",
+	  "message": "$message",
+	  "color": "$color"
 	}
 	EOF
+}
+
+_make_badges() {
+	TOTAL=$(awk -F': ' '{sum += $2} END {print sum}' "$STATS_DIR"/repos.stats)
+	TODAY=$(date -u +%F)
+	_update_history
+
+	_echo "Total: $TOTAL"
+	_write_badge badge.json "Downloads" "$TOTAL" "blue"
+	_write_badge badge-daily-7d.json "Daily downloads average (7d)" \
+		"$(_daily_average 7)" "brightgreen"
+	_write_badge badge-daily-30d.json "Daily downloads average (30d)" \
+		"$(_daily_average 30)" "brightgreen"
+	_write_badge badge-7d-total.json "Downloads last 7 days" \
+		"$(_downloads_since 7)" "blue"
 }
 
 case "${1-}" in
@@ -105,4 +156,4 @@ printf '%s\n' "$REPOS" | xargs -P 4 -n 1 sh "$0" --get-repo > "$WORKDIR"/results
 
 _merge_stats
 _make_diff
-_make_badge
+_make_badges
