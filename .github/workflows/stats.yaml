@@ -1,0 +1,89 @@
+name: Get download stats
+concurrency:
+  group: stats-${{ github.ref }}
+  cancel-in-progress: true
+
+on:
+  schedule:
+    - cron: "0 3 * * *"
+  workflow_dispatch: {}
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-slim
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+
+      - name: Get stats
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 --retry-delay 2 --max-time 60 \
+            https://raw.githubusercontent.com/pkgforge-dev/Anylinux-AppImages/refs/heads/main/README.md \
+            -o /tmp/README.md
+
+          REPOS="$(
+            awk '/APPS_LIST_START/{p=1; next}/APPS_LIST_END/{p=0} p' /tmp/README.md \
+            | grep -oE 'pkgforge-dev/[A-Za-z0-9._-]+' \
+            | sed 's|pkgforge-dev/||' \
+            | LC_ALL=C sort -u
+          )"
+
+          cp ./.github/repos.stats /tmp/repos.stats.prev
+
+          printf '%s\n' "$REPOS" | xargs -P 4 -I{} sh -c '
+            repo="$1"
+            url="https://api.github.com/repos/pkgforge-dev/${repo}/releases?per_page=100"
+            if ! json=$(curl -fsSL --compressed --retry 3 --retry-delay 2 --max-time 60 \
+              -H "Authorization: Bearer $GITHUB_TOKEN" \
+              -H "Accept: application/vnd.github+json" "$url"); then
+              echo "WARNING: could not fetch $repo" >&2
+              exit 0
+            fi
+            if ! num=$(printf "%s" "$json" \
+              | jq "[.[].assets[].download_count] | add // 0"); then
+              echo "WARNING: could not parse $repo" >&2
+              exit 0
+            fi
+            printf "%s\t%s\n" "$repo" "$num"
+          ' _ {} > /tmp/results.tsv
+
+          awk -F': ' '{print $1 "\t" $2}' ./.github/repos.stats > /tmp/values.tsv
+          cat /tmp/results.tsv >> /tmp/values.tsv
+          awk -F '\t' 'NF { value[$1] = $2 }
+            END { for (repo in value) print repo ": " value[repo] }' /tmp/values.tsv \
+            | LC_ALL=C sort > ./.github/repos.stats
+          sort -rnk2 ./.github/repos.stats > ./.github/repos.stats.bytotal
+
+          awk -F': ' '
+          NR==FNR { old[$1] = $2; next }
+          {
+            daily = $2 - old[$1]
+            if (daily < 0) daily = 0
+            print $1 ": " daily
+          }
+          ' /tmp/repos.stats.prev ./.github/repos.stats | sort -rnk2 > ./.github/repos.stats.diff
+
+          TOTAL=$(awk -F': ' '{sum += $2} END {print sum}' ./.github/repos.stats)
+          echo "Total: $TOTAL"
+          printf '{\n  "schemaVersion": 1,\n  "label": "Downloads",\n  "message": "%s",\n  "color": "blue"\n}\n' \
+            "$TOTAL" > ./.github/badge.json
+
+      - name: Commit changes
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add ./.github/badge.json ./.github/repos.stats*
+          if git diff --cached --quiet; then
+            echo "No changes to commit"
+            exit 0
+          fi
+          git commit -m "total-downloads badge auto-commit"
+          git push origin HEAD:refs/heads/"$GITHUB_REF_NAME"
+        env:
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
