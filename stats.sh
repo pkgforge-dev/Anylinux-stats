@@ -43,12 +43,12 @@ _get_repo_count() {
 		-H "Accept: application/vnd.github+json" \
 		"$api_url"); then
 		_warn "could not fetch $repo"
-		return 0
+		return 1
 	fi
 
 	if ! count=$(printf '%s' "$json" | jq '[.[].assets[].download_count] | add // 0'); then
 		_warn "could not parse $repo"
-		return 0
+		return 1
 	fi
 
 	printf '%s\t%s\n' "$repo" "$count"
@@ -97,14 +97,18 @@ _daily_average() {
 	old_total=${entry#*: }
 	elapsed=$(( ($(date -u -d "$TODAY" +%s) - $(date -u -d "$old_date" +%s)) / 86400 ))
 	[ "$elapsed" -gt 0 ] || elapsed=1
-	echo $(( (TOTAL - old_total) / elapsed ))
+	delta=$(( TOTAL - old_total ))
+	[ "$delta" -ge 0 ] || delta=0
+	echo $(( delta / elapsed ))
 }
 
 _downloads_since() {
 	entry=$(_history_entry "$1")
 	[ -n "$entry" ] || entry=$(head -n 1 "$HISTORY_FILE")
 	old_total=${entry#*: }
-	echo $(( TOTAL - old_total ))
+	delta=$(( TOTAL - old_total ))
+	[ "$delta" -ge 0 ] || delta=0
+	echo "$delta"
 }
 
 _write_badge() {
@@ -139,7 +143,7 @@ _make_badges() {
 
 case "${1-}" in
 	--get-repo)
-		_get_repo_count "$2"
+		_get_repo_count "$2" || exit 1
 		exit 0
 		;;
 esac
@@ -152,7 +156,23 @@ curl -fsSL --retry 3 --retry-delay 2 --max-time 60 "$README_URL" -o "$WORKDIR"/R
 cp "$STATS_DIR"/repos.stats "$WORKDIR"/stats.prev
 
 REPOS=$(_get_repos)
-printf '%s\n' "$REPOS" | xargs -P 4 -n 1 sh "$0" --get-repo > "$WORKDIR"/results.tsv
+if [ -z "$REPOS" ]; then
+	_warn "no repos found in README"
+	exit 1
+fi
+
+if ! printf '%s\n' "$REPOS" | xargs -P 4 -n 1 sh "$0" --get-repo \
+	> "$WORKDIR"/results.tsv; then
+	_warn "failed to fetch stats for all repos"
+	exit 1
+fi
+
+expected=$(( $(printf '%s\n' "$REPOS" | wc -l) ))
+actual=$(( $(wc -l < "$WORKDIR"/results.tsv) ))
+if [ "$actual" -ne "$expected" ]; then
+	_warn "fetched stats for $actual of $expected repos"
+	exit 1
+fi
 
 _merge_stats
 _make_diff
