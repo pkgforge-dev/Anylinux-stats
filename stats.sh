@@ -161,8 +161,15 @@ _make_repo_window() {
 		}
 	' "$STATS_DIR"/repos.stats "$REPO_HISTORY_FILE" > "$WORKDIR"/window.tmp
 	sort -rnk2 "$WORKDIR"/window.tmp > "$out"
-	jq -Rn -c '[inputs | split(": ") | {(.[0]): (.[1] | tonumber)}] | add // {}' \
-		< "$out" > "$out.json"
+	jq -Rn -c '
+		def compact:
+			if . >= 1000000000 then ((. / 1000000000) | round | tostring) + "B"
+			elif . >= 1000000 then ((. / 1000000) | round | tostring) + "M"
+			elif . >= 1000 then ((. / 1000) | round | tostring) + "k"
+			else tostring
+			end;
+		[inputs | split(": ") | {(.[0]): (.[1] | tonumber | compact)}] | add // {}
+	' < "$out" > "$out.json"
 }
 
 _history_entry() {
