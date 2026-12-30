@@ -84,12 +84,54 @@ _update_history() {
 	LC_ALL=C sort "$WORKDIR"/history.tmp > "$HISTORY_FILE"
 }
 
+_backfill_repo_history() {
+	[ -d .git ] || return 0
+	[ -f "$REPO_HISTORY_FILE" ] || : > "$REPO_HISTORY_FILE"
+	date_count=$(cut -f1 "$REPO_HISTORY_FILE" | LC_ALL=C sort -u | wc -l)
+	[ "$date_count" -lt 30 ] || return 0
+
+	cutoff=$(date -u -d "$TODAY - 32 days" +%F)
+	git log --format='%H %as' -- "$STATS_DIR"/repos.stats \
+		| awk -v c="$cutoff" '$2 >= c && !seen[$2]++ { print $2, $1 }' \
+		| LC_ALL=C sort > "$WORKDIR"/backfill.map
+	[ -s "$WORKDIR"/backfill.map ] || return 0
+
+	: > "$WORKDIR"/backfill.tsv
+	prev_snap=""
+	while read -r d c; do
+		snap="$WORKDIR"/snapshot."$d"
+		if ! git show "$c:$STATS_DIR/repos.stats" > "$snap" 2>/dev/null; then
+			continue
+		fi
+		if [ -n "$prev_snap" ]; then
+			awk -F': ' -v d="$d" '
+				FILENAME == ARGV[1] { old[$1] = $2; next }
+				{
+					daily = $2 - old[$1]
+					if (daily < 0) daily = 0
+					print d "\t" $1 "\t" daily
+				}
+			' "$prev_snap" "$snap" >> "$WORKDIR"/backfill.tsv
+		fi
+		prev_snap=$snap
+	done < "$WORKDIR"/backfill.map
+
+	[ -s "$WORKDIR"/backfill.tsv ] || return 0
+
+	awk -F'\t' '
+		FILENAME == ARGV[1] { covered[$1] = 1; next }
+		!($1 in covered)
+	' "$WORKDIR"/backfill.tsv "$REPO_HISTORY_FILE" > "$WORKDIR"/history.keep
+	cat "$WORKDIR"/history.keep "$WORKDIR"/backfill.tsv \
+		| LC_ALL=C sort > "$WORKDIR"/repo_history.sorted
+	mv "$WORKDIR"/repo_history.sorted "$REPO_HISTORY_FILE"
+}
+
 _update_repo_history() {
 	[ -f "$REPO_HISTORY_FILE" ] || : > "$REPO_HISTORY_FILE"
 	cutoff=$(date -u -d "$TODAY - 30 days" +%F)
-	awk -F'\t' -v d="$TODAY" -v c="$cutoff" '
-		$1 != d && $1 >= c
-	' "$REPO_HISTORY_FILE" > "$WORKDIR"/repos_history.tmp
+	awk -F'\t' -v c="$cutoff" '$1 >= c' \
+		"$REPO_HISTORY_FILE" > "$WORKDIR"/repos_history.tmp
 	awk -F': ' -v d="$TODAY" '{ print d "\t" $1 "\t" $2 }' \
 		"$STATS_DIR"/repos.stats.diff >> "$WORKDIR"/repos_history.tmp
 	LC_ALL=C sort "$WORKDIR"/repos_history.tmp > "$WORKDIR"/repos_history.sorted
@@ -170,6 +212,7 @@ _make_badges() {
 	TOTAL=$(awk -F': ' '{sum += $2} END {print sum}' "$STATS_DIR"/repos.stats)
 	TODAY=$(date -u +%F)
 	_update_history
+	_backfill_repo_history
 	_update_repo_history
 	_make_repo_window average 7 "$STATS_DIR"/repos.stats.7d
 	_make_repo_window total 30 "$STATS_DIR"/repos.stats.monthly
