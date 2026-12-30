@@ -8,6 +8,7 @@ OWNER=pkgforge-dev
 README_URL="https://raw.githubusercontent.com/pkgforge-dev/Anylinux-AppImages/refs/heads/main/README.md"
 STATS_DIR=./.github
 HISTORY_FILE=$STATS_DIR/downloads.history
+REPO_HISTORY_FILE=$STATS_DIR/repos.diff.history
 WORKDIR=""
 TODAY=""
 TOTAL=0
@@ -83,6 +84,45 @@ _update_history() {
 	LC_ALL=C sort "$WORKDIR"/history.tmp > "$HISTORY_FILE"
 }
 
+_update_repo_history() {
+	[ -f "$REPO_HISTORY_FILE" ] || : > "$REPO_HISTORY_FILE"
+	cutoff=$(date -u -d "$TODAY - 30 days" +%F)
+	awk -F'\t' -v d="$TODAY" -v c="$cutoff" '
+		$1 != d && $1 >= c
+	' "$REPO_HISTORY_FILE" > "$WORKDIR"/repos_history.tmp
+	awk -F': ' -v d="$TODAY" '{ print d "\t" $1 "\t" $2 }' \
+		"$STATS_DIR"/repos.stats.diff >> "$WORKDIR"/repos_history.tmp
+	LC_ALL=C sort "$WORKDIR"/repos_history.tmp > "$WORKDIR"/repos_history.sorted
+	mv "$WORKDIR"/repos_history.sorted "$REPO_HISTORY_FILE"
+}
+
+_make_repo_window() {
+	mode=$1
+	days=$2
+	out=$3
+	since=$(date -u -d "$TODAY - $((days - 1)) days" +%F)
+	awk -F'\t' -v since="$since" -v mode="$mode" -v days="$days" '
+		FILENAME == ARGV[1] {
+			sep = index($0, ": ")
+			current[substr($0, 1, sep - 1)] = 1
+			next
+		}
+		$1 >= since {
+			sum[$2] += $3 + 0
+		}
+		END {
+			for (repo in current) {
+				value = sum[repo] + 0
+				if (mode == "average") value = int(value / days)
+				printf "%s: %d\n", repo, value
+			}
+		}
+	' "$STATS_DIR"/repos.stats "$REPO_HISTORY_FILE" > "$WORKDIR"/window.tmp
+	sort -rnk2 "$WORKDIR"/window.tmp > "$out"
+	jq -Rn -c '[inputs | split(": ") | {(.[0]): (.[1] | tonumber)}] | add // {}' \
+		< "$out" > "$out.json"
+}
+
 _history_entry() {
 	days=$1
 	since=$(date -u -d "$TODAY - $days days" +%F)
@@ -130,6 +170,9 @@ _make_badges() {
 	TOTAL=$(awk -F': ' '{sum += $2} END {print sum}' "$STATS_DIR"/repos.stats)
 	TODAY=$(date -u +%F)
 	_update_history
+	_update_repo_history
+	_make_repo_window average 7 "$STATS_DIR"/repos.stats.7d
+	_make_repo_window total 30 "$STATS_DIR"/repos.stats.monthly
 
 	_echo "Total: $TOTAL"
 	_write_badge badge.json "Downloads" "$TOTAL" "blue"
