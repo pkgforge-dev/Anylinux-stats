@@ -8,7 +8,7 @@ OWNER=pkgforge-dev
 README_URL="https://raw.githubusercontent.com/pkgforge-dev/Anylinux-AppImages/refs/heads/main/README.md"
 STATS_DIR=./.github
 HISTORY_FILE=$STATS_DIR/downloads.history
-REPO_HISTORY_FILE=$STATS_DIR/repos.history
+REPO_HISTORY_FILE=$STATS_DIR/repos.diff.history
 WORKDIR=""
 TODAY=""
 TOTAL=0
@@ -86,83 +86,41 @@ _update_history() {
 
 _update_repo_history() {
 	[ -f "$REPO_HISTORY_FILE" ] || : > "$REPO_HISTORY_FILE"
-	cutoff=$(date -u -d "$TODAY - 31 days" +%F)
+	cutoff=$(date -u -d "$TODAY - 30 days" +%F)
 	awk -F'\t' -v d="$TODAY" -v c="$cutoff" '
 		$1 != d && $1 >= c
 	' "$REPO_HISTORY_FILE" > "$WORKDIR"/repos_history.tmp
 	awk -F': ' -v d="$TODAY" '{ print d "\t" $1 "\t" $2 }' \
-		"$STATS_DIR"/repos.stats >> "$WORKDIR"/repos_history.tmp
-	LC_ALL=C sort "$WORKDIR"/repos_history.tmp > "$REPO_HISTORY_FILE"
+		"$STATS_DIR"/repos.stats.diff >> "$WORKDIR"/repos_history.tmp
+	LC_ALL=C sort "$WORKDIR"/repos_history.tmp > "$WORKDIR"/repos_history.sorted
+	mv "$WORKDIR"/repos_history.sorted "$REPO_HISTORY_FILE"
 }
 
 _make_repo_window() {
 	mode=$1
 	days=$2
 	out=$3
-	since=$(date -u -d "$TODAY - $days days" +%F)
-	awk -F'\t' -v today="$TODAY" -v since="$since" -v mode="$mode" '
-		function days_from_civil(y, m, d, era, yoe, doy, doe) {
-			y -= (m <= 2)
-			era = int(y / 400)
-			yoe = y - era * 400
-			doy = int((153 * (m + (m > 2 ? -3 : 9)) + 2) / 5) + d - 1
-			doe = yoe * 365 + int(yoe / 4) - int(yoe / 100) + doy
-			return era * 146097 + doe - 719468
-		}
-		function date_days(s, p) {
-			split(s, p, "-")
-			return days_from_civil(p[1] + 0, p[2] + 0, p[3] + 0)
-		}
-		NR == FNR {
+	since=$(date -u -d "$TODAY - $((days - 1)) days" +%F)
+	awk -F'\t' -v since="$since" -v mode="$mode" -v days="$days" '
+		FILENAME == ARGV[1] {
 			sep = index($0, ": ")
-			current[substr($0, 1, sep - 1)] = substr($0, sep + 2) + 0
+			current[substr($0, 1, sep - 1)] = 1
 			next
 		}
-		{
-			repo = $2
-			d = $1
-			v = $3 + 0
-			if (!(repo in earliest_date) || d < earliest_date[repo]) {
-				earliest_date[repo] = d
-				earliest_value[repo] = v
-			}
-			if (d <= since && (!(repo in old_date) || d > old_date[repo])) {
-				old_date[repo] = d
-				old_value[repo] = v
-			}
+		$1 >= since {
+			sum[$2] += $3 + 0
 		}
 		END {
-			today_days = date_days(today)
 			for (repo in current) {
-				if (repo in old_date) {
-					d = old_date[repo]
-					old = old_value[repo]
-				} else if (repo in earliest_date) {
-					d = earliest_date[repo]
-					old = earliest_value[repo]
-				} else {
-					d = today
-					old = current[repo]
-				}
-				delta = current[repo] - old
-				if (delta < 0) delta = 0
-				if (mode == "average") {
-					elapsed = today_days - date_days(d)
-					if (elapsed < 1) elapsed = 1
-					value = int(delta / elapsed)
-				} else {
-					value = delta
-				}
+				value = sum[repo] + 0
+				if (mode == "average") value = int(value / days)
 				printf "%s: %d\n", repo, value
 			}
 		}
-	' "$STATS_DIR"/repos.stats "$REPO_HISTORY_FILE" \
-		| sort -rnk2 > "$out"
-	awk -F': ' '
-		BEGIN { printf "{" }
-		{ printf "%s\"%s\": %s", (NR > 1 ? ", " : ""), $1, $2 }
-		END { print "}" }
-	' "$out" > "$out.json"
+	' "$STATS_DIR"/repos.stats "$REPO_HISTORY_FILE" > "$WORKDIR"/window.tmp
+	sort -rnk2 "$WORKDIR"/window.tmp > "$out"
+	jq -Rn -c '[inputs | split(": ") | {(.[0]): (.[1] | tonumber)}] | add // {}' \
+		< "$out" > "$out.json"
 }
 
 _history_entry() {
